@@ -368,6 +368,28 @@ body.dragging{user-select:none;-webkit-user-select:none;cursor:grabbing}
 @media(max-width:600px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.nav a{padding:10px 10px}.seg{display:grid;width:100%}.seg button{padding:0 8px;font-size:14px}.seg button small{display:none}.cap{flex-direction:column;gap:2px}.svc{grid-template-columns:minmax(0,1fr)}.view{display:none}}
 @media(max-width:380px){.nav a:first-child{display:none}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
+/* ultrawide screens (e.g. 3440x1440): wider content, more columns, larger hero */
+@media(min-width:2200px){
+.wrap{max-width:2040px}
+.grid{grid-template-columns:repeat(5,minmax(0,1fr))}
+.intro{grid-template-columns:minmax(0,1fr) clamp(560px,calc(34 * var(--vw,1vw)),820px)}
+.me{min-height:clamp(620px,calc(34 * var(--vw,1vw)),760px)}
+.intro h1{font-size:calc(clamp(84px,calc(3.3 * var(--vw,1vw)),112px) * var(--s,1))}
+.intro .lede{font-size:calc(19px * var(--s,1))}
+.fl{width:calc(var(--w) * 1.25px)}
+.abt-copy p{font-size:18px}
+.abt-copy .abt-lead{font-size:24px}
+.box{width:min(1400px,100%)}
+.vp-in{width:min(1600px,100%,calc((calc(100 * var(--vh,1vh)) - 170px) * 16 / 9))}
+.vp-in.multi{width:min(1600px,100%,calc((calc(100 * var(--vh,1vh)) - 290px) * 16 / 9))}
+}
+@media(min-width:2800px){
+.wrap{max-width:2600px}
+.grid{grid-template-columns:repeat(6,minmax(0,1fr))}
+.fl{width:calc(var(--w) * 1.5px)}
+.cap b{font-size:17px}
+.cap span,.cap em{font-size:15px}
+}
 </style>
 </head>
 <body>
@@ -1927,7 +1949,12 @@ let db = null, assets = null, canEdit = false;
 let cur = "print", idx = 0, img = 0, timer = 0;
 const KEYS = ["print", "web", "motion"];
 const S = () => editing ? draft : data;
-const LIMIT = 12;
+const LIMIT_BASE = 12;
+/* show full rows: 12 cards on 4 or 6 columns, 15 on 5 columns */
+const gridCols = () => getComputedStyle($("grid")).gridTemplateColumns.split(" ").length || 4;
+const limit = () => { const c = gridCols(); return c * Math.ceil(LIMIT_BASE / c); };
+let lastCols = 0;
+addEventListener("resize", () => { const c = gridCols(); if (lastCols && c !== lastCols && !editing && !showAll) renderGrid(); lastCols = c; });
 
 /* ---- placeholder artwork for projects without images ---- */
 const HUES = [18, 210, 145, 340, 45, 260, 190, 0, 100, 290, 30, 225];
@@ -2100,13 +2127,13 @@ function renderGrid() {
   const t = S().topics[cur];
   $("g-title").textContent = t.name;
   if (document.activeElement !== $("g-sub")) $("g-sub").textContent = t.sub || "";
-  const all = t.items.map((it, i) => [it, i]).filter(([it]) => editing || !it.hidden), list = (editing || showAll) ? all : all.slice(0, LIMIT);
+  const all = t.items.map((it, i) => [it, i]).filter(([it]) => editing || !it.hidden), list = (editing || showAll) ? all : all.slice(0, limit());
   grid.innerHTML = list.map(([it, i], n) => `<li style="--i:${n % 12}"${it.hidden ? ' class="off"' : ""}><div class="card" role="button" tabindex="0" data-i="${i}" aria-label="Open ${esc(it.title)}">
     <div class="thumb">${thumbHTML(cur, it, i)}${cur === "motion" ? '<span class="play" aria-hidden="true"></span>' : ""}<span class="view">View project</span>
       <span class="grip"><button data-a="m" aria-label="Drag to reorder" title="Drag to reorder"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="5" cy="3" r="1.5"/><circle cx="11" cy="3" r="1.5"/><circle cx="5" cy="8" r="1.5"/><circle cx="11" cy="8" r="1.5"/><circle cx="5" cy="13" r="1.5"/><circle cx="11" cy="13" r="1.5"/></svg></button></span><span class="tools"><button data-a="t" aria-label="Set thumbnail" title="Set thumbnail"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M2 12l4-4 3 3 2-2 3 3"/><circle cx="11" cy="6" r="1.2"/></svg></button><button data-a="h" aria-label="${it.hidden ? "Show project" : "Hide project"}" title="${it.hidden ? "Show project" : "Hide project"}">${it.hidden ? `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4.1M6.6 6.6A17 17 0 0 0 2 12s3.6 7 10 7a9.700 9.700 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>` : `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>`}</button><button data-a="d" aria-label="Delete project" title="Delete project">&times;</button></span></div>
     <div class="cap"><b><span class="ed" data-f="title" data-ph="Title">${esc(it.title)}</span><em class="ed" data-f="client" data-ph="Category">${esc(it.client)}</em></b><span class="ed" data-f="year" data-ph="Year">${esc(it.year)}</span></div></div></li>`).join("")
     + (editing ? `<li><button class="add" id="add-p">+ Add project</button></li>` : "");
-  const extra = all.length - LIMIT;
+  const extra = all.length - limit(); lastCols = gridCols();
   $("more").hidden = editing || extra <= 0;
   $("more-b").textContent = showAll ? "Show fewer" : `Show all ${all.length} projects`;
   setEditable();
