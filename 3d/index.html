@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Head-tracked 3D window</title>
+<meta name="claude:search" content="A webcam head-tracking demo that turns the screen into a window onto a 3D room. Your face is tracked through the webcam and the scene is rendered with off-axis parallax, so moving your head sideways reveals the sides of the room and leaning in zooms. A grid-lined box room with targets and floating shapes at different depths, a small webcam preview in the corner, calibration and sensitivity sliders, and a mouse fallback.">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0a2540">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@300;400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0a2540;--ink:#fff;--sky:#8fd3ff;--pink:#ff5c8a;--panel:rgba(6,22,40,.82)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1.45 "Hanken Grotesk",system-ui,sans-serif;overflow:hidden}
+#gl{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#panel{position:fixed;left:16px;top:16px;width:min(320px,calc(100vw - 32px));background:var(--panel);backdrop-filter:blur(10px);border:1px solid rgba(143,211,255,.25);border-radius:14px;padding:16px 16px 12px;z-index:2;max-height:calc(100vh - 32px);overflow:auto}
+#panel.hidden{display:none}
+h1{font-weight:300;font-size:26px;line-height:1.05;margin:0 0 6px}
+p{margin:0 0 10px;color:#cfe6f5}
+#status{display:flex;gap:8px;align-items:center;font-weight:600;margin:6px 0 12px}
+#dot{width:10px;height:10px;border-radius:50%;background:#7b8a99;flex:none}
+#dot.on{background:#5be3a0;box-shadow:0 0 0 4px rgba(91,227,160,.2)}
+#dot.warn{background:var(--pink)}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+button{font:inherit;font-weight:600;color:var(--bg);background:var(--sky);border:0;border-radius:10px;min-height:40px;padding:0 14px;cursor:pointer}
+button.alt{background:transparent;color:var(--ink);border:1px solid rgba(143,211,255,.45)}
+button.primary{background:var(--pink);color:#fff}
+button:focus-visible,input:focus-visible{outline:2px solid #fff;outline-offset:2px}
+label{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;margin-bottom:10px;font-size:14px}
+label span:last-child{color:var(--sky);font-variant-numeric:tabular-nums}
+input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--pink);height:24px}
+.check{display:flex;gap:8px;align-items:center;grid-template-columns:none}
+.check input{width:18px;height:18px;accent-color:var(--pink)}
+small{display:block;color:#9fb9cc;font-size:13px}
+#note{display:none;background:rgba(255,92,138,.14);border:1px solid rgba(255,92,138,.5);border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:14px}
+#cam{position:fixed;right:16px;bottom:16px;width:clamp(140px,18vw,240px);aspect-ratio:4/3;border-radius:12px;overflow:hidden;border:1px solid rgba(143,211,255,.4);background:#061a2e;z-index:2;display:none}
+#cam.show{display:block}
+#cam video,#cam canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+#show{position:fixed;left:16px;top:16px;z-index:2;display:none}
+#show.on{display:block}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div id="panel">
+  <h1>Head-tracked 3D window</h1>
+  <p>Your webcam follows your head and the room is redrawn from where your eyes are, so the screen behaves like a window. Lean in to look closer.</p>
+  <div id="status"><span id="dot"></span><span id="stext">Mouse mode: move the pointer, scroll to change distance</span></div>
+  <div id="note"></div>
+  <div class="row">
+    <button id="start" class="primary">Start camera</button>
+    <button id="calib" class="alt" title="Shortcut: C">Calibrate</button>
+    <button id="fs" class="alt" title="Shortcut: F">Fullscreen</button>
+    <button id="hide" class="alt" title="Shortcut: H">Hide</button>
+  </div>
+  <small style="margin:-4px 0 12px">Calibrate: sit centred at your normal distance, look at the middle of the screen, tap Calibrate (or press C).</small>
+  <label>Sideways sensitivity <span id="v-sens"></span><input id="sens" type="range" min="0.3" max="3" step="0.05"></label>
+  <label>Lean-in zoom strength <span id="v-zoom"></span><input id="zoom" type="range" min="0" max="2.5" step="0.05"></label>
+  <label>Smoothing <span id="v-smooth"></span><input id="smooth" type="range" min="0" max="0.95" step="0.01"></label>
+  <label>Webcam field of view <span id="v-fov"></span><input id="fov" type="range" min="40" max="100" step="1"></label>
+  <label>Room depth <span id="v-depth"></span><input id="depth" type="range" min="1" max="8" step="0.1"></label>
+  <label class="check"><input id="prev" type="checkbox"> Show webcam preview</label>
+  <small>Best in fullscreen, one eye closed, with the screen at a normal sitting distance.</small>
+</div>
+<button id="show" class="alt">Controls</button>
+
+<div id="cam"><video id="video" playsinline muted></video><canvas id="ov"></canvas></div>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+{
+const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL = 'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite';
+const $ = id => document.getElementById(id);
+
+// ---------- settings ----------
+const DEF = {sens:1, zoom:1, smooth:0.6, fov:60, depth:3, prev:true, cx0:0, cy0:0, ipdRef:0.1};
+let S = {...DEF};
+try { Object.assign(S, JSON.parse(localStorage.getItem('htw-settings') || '{}')); } catch (e) {}
+const save = () => { try { localStorage.setItem('htw-settings', JSON.stringify(S)); } catch (e) {} };
+const fmt = {sens: v => v.toFixed(2) + '×', zoom: v => v.toFixed(2) + '×', smooth: v => Math.round(v * 100) + '%', fov: v => v + '°', depth: v => v.toFixed(1)};
+for (const k of Object.keys(fmt)) {
+  const el = $(k); el.value = S[k]; $('v-' + k).textContent = fmt[k](+S[k]);
+  el.addEventListener('input', () => { S[k] = +el.value; $('v-' + k).textContent = fmt[k](S[k]); save(); if (k === 'depth') build(); });
+}
+$('prev').checked = S.prev;
+$('prev').addEventListener('change', () => { S.prev = $('prev').checked; save(); camBox(); });
+
+// ---------- three.js scene ----------
+const canvas = $('gl');
+const renderer = new THREE.WebGLRenderer({canvas, antialias: true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+const BG = 0x0a2540;
+scene.background = new THREE.Color(BG);
+const cam = new THREE.PerspectiveCamera();
+cam.matrixAutoUpdate = true;
+const world = new THREE.Group(); scene.add(world);
+scene.add(new THREE.HemisphereLight(0xcfe9ff, 0x0a2540, 1.1));
+const key = new THREE.DirectionalLight(0xffffff, 1.6); key.position.set(0.6, 1.2, 2); scene.add(key);
+const glow = new THREE.PointLight(0xff5c8a, 2, 4, 1.5); scene.add(glow);
+
+const SKY = 0x8fd3ff, PINK = 0xff5c8a, WHITE = 0xffffff;
+let W = 1, H = 1, spinners = [];
+
+// targets: [x (fraction of half-width), y (fraction of half-height), z (screen heights, negative = into the screen), radius]
+const TARGETS = [
+  [-0.7, 0.45, -0.88, 0.10], [0.55, -0.5, -0.62, 0.11], [-0.3, -0.55, -0.38, 0.08],
+  [0.4, 0.55, -0.22, 0.075], [0.0, 0.1, 0.08, 0.06], [-0.75, -0.15, 0.12, 0.05],
+  [0.82, 0.2, -0.95, 0.12], [0.15, -0.1, -0.75, 0.09]
+];
+
+function line(pts, color, opacity) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  return new THREE.LineSegments(g, new THREE.LineBasicMaterial({color, transparent: true, opacity}));
+}
+
+function build() {
+  world.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+  world.clear(); spinners = [];
+  const D = S.depth, x0 = -W / 2, x1 = W / 2, y0 = -H / 2, y1 = H / 2;
+  scene.fog = new THREE.Fog(BG, 2.2, 2 + D * 1.6);
+
+  // walls (slightly outside the grid lines)
+  const wallMat = c => new THREE.MeshStandardMaterial({color: c, roughness: 0.95, side: THREE.DoubleSide});
+  const e = 0.002;
+  const plane = (w, h, c, px, py, pz, rx, ry) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), wallMat(c)); m.position.set(px, py, pz); m.rotation.set(rx, ry, 0); world.add(m); };
+  plane(W, D, 0x12355a, 0, y0 - e, -D / 2, -Math.PI / 2, 0);  // floor
+  plane(W, D, 0x0c2a48, 0, y1 + e, -D / 2, Math.PI / 2, 0);   // ceiling
+  plane(D, H, 0x0e2f50, x0 - e, 0, -D / 2, 0, Math.PI / 2);   // left
+  plane(D, H, 0x0e2f50, x1 + e, 0, -D / 2, 0, -Math.PI / 2);  // right
+  plane(W, H, 0x0b2845, 0, 0, -D - e, 0, 0);                   // back
+
+  // grid
+  const p = [], L = (a, b) => p.push(...a, ...b);
+  const nz = Math.round(D * 5);
+  for (let i = 0; i <= nz; i++) { const z = -D * i / nz; L([x0, y0, z], [x1, y0, z]); L([x1, y0, z], [x1, y1, z]); L([x1, y1, z], [x0, y1, z]); L([x0, y1, z], [x0, y0, z]); }
+  const nx = Math.max(4, Math.round(W * 10));
+  for (let i = 0; i <= nx; i++) { const x = x0 + W * i / nx; L([x, y0, 0], [x, y0, -D]); L([x, y1, 0], [x, y1, -D]); L([x, y0, -D], [x, y1, -D]); }
+  const ny = 10;
+  for (let i = 0; i <= ny; i++) { const y = y0 + H * i / ny; L([x0, y, 0], [x0, y, -D]); L([x1, y, 0], [x1, y, -D]); L([x0, y, -D], [x1, y, -D]); }
+  world.add(line(p, SKY, 0.55));
+
+  // targets on strings to the back wall, with a shadow dot on the wall
+  const strings = [];
+  for (const [fx, fy, fz, r] of TARGETS) {
+    const x = fx * (W / 2 - r * 1.2), y = fy * (H / 2 - r * 1.2), z = fz * (fz < 0 ? D : 1);
+    const g = new THREE.Group(); g.position.set(x, y, z);
+    for (let k = 0; k < 5; k++) {
+      const ring = new THREE.Mesh(new THREE.RingGeometry(r * k / 5, r * (k + 1) / 5, 48),
+        new THREE.MeshStandardMaterial({color: k % 2 ? WHITE : PINK, emissive: k % 2 ? 0x333333 : 0x5a1028, roughness: 0.5, side: THREE.DoubleSide}));
+      g.add(ring);
+    }
+    const back = new THREE.Mesh(new THREE.CircleGeometry(r, 48), new THREE.MeshStandardMaterial({color: 0x1b2b3a, side: THREE.DoubleSide}));
+    back.position.z = -0.004; g.add(back);
+    world.add(g);
+    strings.push(x, y, z - 0.005, x, y, -D);
+    const sh = new THREE.Mesh(new THREE.CircleGeometry(r * 0.9, 32), new THREE.MeshBasicMaterial({color: 0x04111f, transparent: true, opacity: 0.55}));
+    sh.position.set(x, y, -D + 0.003); world.add(sh);
+  }
+  world.add(line(strings, WHITE, 0.7));
+
+  // floating shapes
+  const shapes = [
+    [new THREE.TorusKnotGeometry(0.07, 0.022, 120, 16), PINK, -0.15, 0.0, -0.35],
+    [new THREE.IcosahedronGeometry(0.075, 0), SKY, 0.6, 0.3, -0.18],
+    [new THREE.BoxGeometry(0.08, 0.08, 0.08), WHITE, -0.55, 0.15, 0.2],
+    [new THREE.OctahedronGeometry(0.06, 0), PINK, 0.35, -0.25, 0.25]
+  ];
+  for (const [geo, c, fx, fy, fz] of shapes) {
+    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({color: c, roughness: 0.35, metalness: 0.1, flatShading: true}));
+    m.position.set(fx * W / 2, fy, fz * (fz < 0 ? D : 1));
+    m.userData.y0 = m.position.y; m.userData.ph = Math.random() * 6;
+    world.add(m); spinners.push(m);
+  }
+  glow.position.set(0, 0.2, -D * 0.4);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  W = w / h; H = 1;
+  build();
+}
+addEventListener('resize', resize);
+resize();
+
+// ---------- head state ----------
+const Z0 = 1.8; // default viewing distance, in screen heights (about 55 cm from a 30 cm tall screen)
+const head = {x: 0, y: 0, z: Z0};
+const target = {x: 0, y: 0, z: Z0};
+let mode = 'mouse', lastInput = -1e9, lastFace = -1e9;
+
+function setFrustum() {
+  const n = 0.02, f = 100, z = Math.max(0.15, head.z);
+  cam.position.set(head.x, head.y, z);
+  cam.quaternion.identity();
+  cam.updateMatrixWorld(true);
+  const l = (-W / 2 - head.x) * n / z, r = (W / 2 - head.x) * n / z;
+  const t = (H / 2 - head.y) * n / z, b = (-H / 2 - head.y) * n / z;
+  cam.projectionMatrix.makePerspective(l, r, t, b, n, f);
+  cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+}
+
+// ---------- mouse fallback ----------
+canvas.addEventListener('pointerdown', e => { if (mode === 'mouse') canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointermove', e => {
+  if (mode !== 'mouse') return;
+  target.x = (e.clientX / innerWidth - 0.5) * W * 1.3 * S.sens;
+  target.y = -(e.clientY / innerHeight - 0.5) * 1.3 * S.sens;
+  lastInput = performance.now();
+});
+canvas.addEventListener('wheel', e => {
+  if (mode !== 'mouse') return;
+  e.preventDefault();
+  target.z = Math.min(5, Math.max(0.4, target.z * Math.exp(e.deltaY * 0.001)));
+  lastInput = performance.now();
+}, {passive: false});
+
+// ---------- webcam tracking ----------
+const video = $('video'), ov = $('ov'), octx = ov.getContext('2d');
+let detector = null, lastT = -1, raw = null;
+
+function status(text, cls) { $('stext').textContent = text; $('dot').className = cls || ''; }
+function note(html) { const n = $('note'); n.innerHTML = html; n.style.display = html ? 'block' : 'none'; }
+function camBox() { $('cam').classList.toggle('show', mode === 'camera' && S.prev); }
+
+async function startCamera() {
+  const btn = $('start'); btn.disabled = true; btn.textContent = 'Starting…';
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({video: {width: {ideal: 640}, height: {ideal: 480}, facingMode: 'user'}, audio: false});
+  } catch (err) {
+    btn.disabled = false; btn.textContent = 'Try camera again';
+    status('Camera not available, using touch or mouse', 'warn');
+    if (!window.isSecureContext || !navigator.mediaDevices) note('Browsers only allow the camera on an https address, not on a file opened from storage. Open <b>https://ramonbaart.nl/3d/</b> instead. Until then, drag or move the mouse to steer the view.');
+    else if (window.top !== window.self) note('This viewer does not allow camera access. Open <b>https://ramonbaart.nl/3d/</b> in Chrome instead. Until then, drag or move the mouse to steer the view.');
+    else if (err && err.name === 'NotAllowedError') note('Camera permission was refused. Tap the icon left of the address bar, allow the camera, then tap Try camera again.');
+    else note('Could not open the camera (' + (err && err.name ? err.name : 'unknown error') + '). Check that no other app is using it.');
+    return;
+  }
+  video.srcObject = stream;
+  await video.play();
+  status('Loading face tracker…');
+  try {
+    const vision = await import(MP + '/vision_bundle.mjs');
+    const files = await vision.FilesetResolver.forVisionTasks(MP + '/wasm');
+    const opts = d => ({baseOptions: {modelAssetPath: MODEL, delegate: d}, runningMode: 'VIDEO', minDetectionConfidence: 0.5});
+    try { detector = await vision.FaceDetector.createFromOptions(files, opts('GPU')); }
+    catch (e) { detector = await vision.FaceDetector.createFromOptions(files, opts('CPU')); }
+  } catch (err) {
+    status('Face tracker failed to load', 'warn');
+    note('The face tracking model could not be downloaded. Check your internet connection and reload.');
+    btn.disabled = false; btn.textContent = 'Try again';
+    return;
+  }
+  mode = 'camera'; note('');
+  btn.textContent = 'Camera on'; btn.disabled = true;
+  status('Looking for your face…', 'warn');
+  camBox();
+  setTimeout(() => { if (!$('panel').classList.contains('hidden')) toggleUI(); }, 2500);
+}
+
+function track(now) {
+  if (!detector || video.readyState < 2 || video.currentTime === lastT) return;
+  lastT = video.currentTime;
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (ov.width !== vw) { ov.width = vw; ov.height = vh; }
+  const res = detector.detectForVideo(video, now);
+  octx.clearRect(0, 0, vw, vh);
+  const dets = res.detections || [];
+  if (!dets.length) { if (now - lastFace > 400) status('Looking for your face…', 'warn'); return; }
+  let d = dets[0];
+  for (const c of dets) if (c.boundingBox.width > d.boundingBox.width) d = c;
+  const [e0, e1] = d.keypoints;
+  const cx = (e0.x + e1.x) / 2, cy = (e0.y + e1.y) / 2;
+  const ipd = Math.hypot((e1.x - e0.x) * vw, (e1.y - e0.y) * vh) / vw; // eye distance as a fraction of image width
+  raw = {cx, cy, ipd, vw, vh};
+  lastFace = now;
+  status('Tracking your head', 'on');
+
+  // distance from eye spacing; position from angle off the camera axis
+  const tanH = Math.tan(S.fov * Math.PI / 360), tanV = tanH * vh / vw;
+  const zr = Z0 * S.ipdRef / ipd;
+  target.z = Math.max(0.35, Z0 + (zr - Z0) * S.zoom);
+  target.x = (0.5 - cx - S.cx0) * 2 * zr * tanH * S.sens;
+  target.y = (0.5 - cy - S.cy0) * 2 * zr * tanV * S.sens;
+
+  // preview overlay
+  const b = d.boundingBox;
+  octx.lineWidth = Math.max(2, vw / 200);
+  octx.strokeStyle = '#8fd3ff'; octx.strokeRect(b.originX, b.originY, b.width, b.height);
+  octx.fillStyle = '#ff5c8a';
+  for (const k of [e0, e1]) { octx.beginPath(); octx.arc(k.x * vw, k.y * vh, vw / 90, 0, 7); octx.fill(); }
+}
+
+function calibrate() {
+  if (mode === 'camera' && raw) {
+    S.cx0 = 0.5 - raw.cx; S.cy0 = 0.5 - raw.cy; S.ipdRef = raw.ipd; save();
+    status('Calibrated. This spot is now the centre', 'on');
+  } else {
+    target.x = target.y = 0; target.z = Z0;
+    status(mode === 'camera' ? 'No face yet, calibrate once you are tracked' : 'View reset to centre', mode === 'camera' ? 'warn' : '');
+  }
+}
+
+// ---------- UI ----------
+$('start').addEventListener('click', startCamera);
+$('calib').addEventListener('click', calibrate);
+const fullscreen = async () => { try { document.fullscreenElement ? await document.exitFullscreen() : await document.documentElement.requestFullscreen(); } catch (e) { status('Fullscreen is not allowed here', 'warn'); } };
+$('fs').addEventListener('click', fullscreen);
+const toggleUI = () => { const h = $('panel').classList.toggle('hidden'); $('show').classList.toggle('on', h); };
+$('hide').addEventListener('click', toggleUI);
+$('show').addEventListener('click', toggleUI);
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' && e.target.type !== 'range' && e.target.type !== 'checkbox') return;
+  const k = e.key.toLowerCase();
+  if (k === 'c') calibrate(); else if (k === 'h') toggleUI(); else if (k === 'f') fullscreen();
+});
+
+// ---------- loop ----------
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let prev = performance.now();
+function frame(now) {
+  const dt = Math.min(0.1, (now - prev) / 1000); prev = now;
+  if (mode === 'camera') {
+    track(now);
+    if (now - lastFace > 1500) { target.x *= 0.98; target.y *= 0.98; target.z += (Z0 - target.z) * 0.02; }
+  } else if (now - lastInput > 4000 && !reduce) {
+    const t = now / 1000; // gentle idle sway so the effect shows before anyone moves
+    target.x = Math.sin(t * 0.45) * W * 0.35; target.y = Math.sin(t * 0.31) * 0.2; target.z = Z0 + Math.sin(t * 0.2) * 0.4;
+  }
+  const a = 1 - Math.pow(S.smooth, dt * 60);
+  head.x += (target.x - head.x) * a; head.y += (target.y - head.y) * a; head.z += (target.z - head.z) * a;
+  if (!reduce) for (const m of spinners) {
+    m.rotation.x += dt * 0.4; m.rotation.y += dt * 0.6;
+    m.position.y = m.userData.y0 + Math.sin(now / 900 + m.userData.ph) * 0.03;
+  }
+  setFrustum();
+  renderer.render(scene, cam);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// Outside a frame the camera usually works, so offer it straight away.
+if (window.top === window.self && navigator.mediaDevices && window.isSecureContext) status('Press Start camera, or use the mouse for now');
+// Opened as an installed app: go straight to the camera.
+if (matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches && window.isSecureContext) startCamera();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+</script>
+</body>
+</html>
